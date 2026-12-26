@@ -1,0 +1,60 @@
+name: Fix Watermark PDF Links
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix-pdfs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PyMuPDF
+        run: pip install pymupdf
+
+      - name: Fix PDF links
+        run: |
+          python -c "
+          import os, fitz
+
+          fixed = 0
+          for root, _, files in os.walk('.'):
+              for f in files:
+                  if f.lower().endswith('.pdf'):
+                      path = os.path.join(root, f)
+                      doc = fitz.open(path)
+                      changed = False
+                      for page in doc:
+                          for link in page.get_links():
+                              uri = link.get('uri', '')
+                              if 'github.io' in uri and 'cramscot.github.io' not in uri:
+                                  link['uri'] = 'https://cramscot.github.io'
+                                  page.update_link(link)
+                                  changed = True
+                      if changed:
+                          tmp = path + '.tmp'
+                          doc.save(tmp)
+                          doc.close()
+                          os.replace(tmp, path)
+                          fixed += 1
+                      else:
+                          doc.close()
+          print(f'Fixed {fixed} PDFs')
+          "
+
+      - name: Commit and push fixed PDFs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@github.com"
+          git add .
+          git diff --staged --quiet || git commit -m "Fix watermark link to cramscot.github.io"
+          git push
