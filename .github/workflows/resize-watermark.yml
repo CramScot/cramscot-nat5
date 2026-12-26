@@ -1,0 +1,179 @@
+name: Resize Watermark to 11pt Trebuchet MS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  resize-watermark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trebuchet MS font
+        run: |
+          echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | sudo debconf-set-selections
+          sudo apt-get update
+          sudo apt-get install -y ttf-mscorefonts-installer
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PyMuPDF
+        run: pip install pymupdf
+
+      - name: Center and resize watermark to 11pt Trebuchet MS
+        run: |
+          python -c "
+          import os, fitz
+
+          TARGET_SIZE = 11.0
+          FONT_PATH = '/usr/share/fonts/truetype/msttcorefonts/Trebuchet_MS.ttf'
+          TARGET_URI = 'https://cramscot' + '.github.io'
+          font = fitz.Font(fontfile=FONT_PATH)
+          fixed = 0
+
+          for root, _, files in os.walk('.'):
+              for f in files:
+                  if not f.lower().endswith('.pdf'):
+                      continue
+                  path = os.path.join(root, f)
+                  doc = fitz.open(path)
+                  changed = False
+
+                  for page in doc:
+                      pw = page.rect.width
+                      ph = page.rect.height
+                      footer_top = ph - 45
+
+                      blocks = page.get_text('dict')['blocks']
+                      wm_spans = []
+                      page_span = None
+
+                      for b in blocks:
+                          if 'lines' not in b:
+                              continue
+                          for line in b['lines']:
+                              for span in line['spans']:
+                                  if span['bbox'][1] < footer_top:
+                                      continue
+                                  txt = span['text'].strip()
+                                  if 'Need more Past Papers?' in txt or 'Best Past Paper Archive in Scotland' in txt or 'cramscot.github.io' in txt:
+                                      wm_spans.append(span)
+                                  elif txt.startswith('Page ') and txt[5:].strip().isdigit():
+                                      page_span = span
+
+                      if not wm_spans and not page_span:
+                          continue
+
+                      # Find the horizontal footer divider line if present
+                      border_y = None
+                      for d in page.get_drawings():
+                          r = d['rect']
+                          if footer_top <= r.y0 <= ph - 10 and r.width > pw * 0.5 and r.height < 3:
+                              border_y = r.y1
+                              break
+
+                      # Remove old clickable links in footer
+                      for link in list(page.get_links()):
+                          if link['from'].y0 >= footer_top:
+                              page.delete_link(link)
+
+                      # Wipe old footer text cleanly without touching the horizontal border line
+                      if border_y is not None:
+                          wipe_rect = fitz.Rect(8, border_y + 1.0, pw - 8, ph - 1)
+                          page.draw_rect(wipe_rect, color=None, fill=(1, 1, 1))
+                          baseline_y = ((border_y + ph) / 2.0) + 3.5
+                      else:
+                          for s in wm_spans:
+                              page.draw_rect(fitz.Rect(s['bbox']) + (-1, -1, 1, 1), color=None, fill=(1, 1, 1))
+                          if page_span:
+                              page.draw_rect(fitz.Rect(page_span['bbox']) + (-1, -1, 1, 1), color=None, fill=(1, 1, 1))
+                          ref_y = wm_spans[0]['origin'][1] if wm_spans else page_span['origin'][1]
+                          baseline_y = ref_y + 3.5
+
+                      # Redraw main watermark centered horizontally & vertically at 11pt Trebuchet MS
+                      if wm_spans:
+                          full_text = 'Need more Past Papers? Visit cramscot' + '.github.io - Best Past Paper Archive in Scotland'
+                          text_w = font.text_length(full_text, fontsize=TARGET_SIZE)
+                          start_x = (pw - text_w) / 2.0
+
+                          if page_span:
+                              page_txt = page_span['text'].strip()
+                              page_w = font.text_length(page_txt, fontsize=TARGET_SIZE)
+                              right_edge = page_span['bbox'][2]
+                              page_left_x = right_edge - page_w
+                              if start_x + text_w > page_left_x - 12:
+                                  start_x = max(18, page_left_x - text_w - 12)
+
+                          page.insert_text(
+                              (start_x, baseline_y),
+                              full_text,
+                              fontname='trebuc',
+                              fontfile=FONT_PATH,
+                              fontsize=TARGET_SIZE,
+                              color=(0, 0, 0),
+                          )
+
+                          # Re-add underline & clickable link over cramscot.github.io
+                          prefix = 'Need more Past Papers? Visit '
+                          domain = 'cramscot' + '.github.io'
+                          prefix_w = font.text_length(prefix, fontsize=TARGET_SIZE)
+                          domain_w = font.text_length(domain, fontsize=TARGET_SIZE)
+
+                          link_x0 = start_x + prefix_w
+                          link_x1 = link_x0 + domain_w
+                          page.draw_line(
+                              (link_x0, baseline_y + 1.5),
+                              (link_x1, baseline_y + 1.5),
+                              color=(0, 0, 0),
+                              width=0.6,
+                          )
+                          page.insert_link({
+                              'kind': fitz.LINK_URI,
+                              'from': fitz.Rect(link_x0, baseline_y - TARGET_SIZE, link_x1, baseline_y + 3),
+                              'uri': TARGET_URI,
+                          })
+
+                      # Redraw Page X right-aligned to original right edge & vertically centered
+                      if page_span:
+                          page_txt = page_span['text'].strip()
+                          right_edge = page_span['bbox'][2]
+                          page_w = font.text_length(page_txt, fontsize=TARGET_SIZE)
+                          new_x = right_edge - page_w
+
+                          page.insert_text(
+                              (new_x, baseline_y),
+                              page_txt,
+                              fontname='trebuc',
+                              fontfile=FONT_PATH,
+                              fontsize=TARGET_SIZE,
+                              color=(0, 0, 0),
+                          )
+
+                      changed = True
+
+                  if changed:
+                      tmp = path + '.tmp'
+                      doc.save(tmp)
+                      doc.close()
+                      os.replace(tmp, path)
+                      fixed += 1
+                  else:
+                      doc.close()
+
+          print(f'Updated watermark in {fixed} PDFs')
+          "
+
+      - name: Commit and push updated PDFs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@github.com"
+          git add .
+          git diff --staged --quiet || git commit -m "Center 11pt Trebuchet MS footer watermark and fix link"
+          git push
